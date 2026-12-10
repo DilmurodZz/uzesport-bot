@@ -1,0 +1,24 @@
+name: UZESPORT bot
+on:
+  schedule:
+    - cron: '0 */5 * * *'   # a new run every 5 hours; each run lasts about 5h40m, so they overlap and hand over
+  workflow_dispatch:
+  push:
+    branches: [main]
+concurrency:
+  group: uzesport-bot
+  cancel-in-progress: false   # the next run waits in line and starts the moment the current one ends
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node bot.mjs
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          SITE_URL: https://uzesport.web.app
+          RUN_MINUTES: 340
