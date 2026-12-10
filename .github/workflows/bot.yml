@@ -8,6 +8,9 @@ on:
 concurrency:
   group: uzesport-bot
   cancel-in-progress: false   # the next run waits in line and starts the moment the current one ends
+permissions:
+  contents: read
+  actions: write   # lets a finished run start the next one
 jobs:
   bot:
     runs-on: ubuntu-latest
@@ -26,3 +29,8 @@ jobs:
           FB_API_KEY: ${{ secrets.FB_API_KEY }}
           FB_BOT_EMAIL: ${{ secrets.FB_BOT_EMAIL }}
           FB_BOT_PASS: ${{ secrets.FB_BOT_PASS }}
+      # hand over to a fresh run right away (the cron above is only a backup: GitHub may skip it)
+      - if: always()
+        run: gh workflow run bot.yml -R ${{ github.repository }} --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
