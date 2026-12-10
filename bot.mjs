@@ -43,6 +43,59 @@ async function touch(from) {
   return { ...(old || {}), ...base };
 }
 
+/* ---------- bot admins (Telegram user IDs) ---------- */
+const ADMINS = (process.env.ADMIN_IDS || '8697085381').split(',').map(x => +x.trim()).filter(Boolean);
+const isAdmin = id => ADMINS.includes(id);
+const notifyAdmins = text => Promise.all(ADMINS.map(chat_id => tg('sendMessage', { chat_id, text, parse_mode: 'HTML' }).catch(() => {})));
+async function listTgUsers() {
+  if (!FB_ON) return [];
+  const out = []; let page = '';
+  do {
+    const r = await fetch(docUrl('').replace(/\/$/, '') + '?pageSize=300' + (page ? '&pageToken=' + page : ''), { headers: { authorization: 'Bearer ' + await fbToken() } });
+    const j = await r.json(); if (j.error) { console.error('list', j.error.message); break; }
+    (j.documents || []).forEach(d => out.push(dec(d.fields))); page = j.nextPageToken || '';
+  } while (page);
+  return out;
+}
+const adminKb = { inline_keyboard: [
+  [{ text: '📊 Statistika', callback_data: 'a:stats' }, { text: '📋 Soʻnggi 10 ta', callback_data: 'a:last' }],
+  [{ text: '📢 Hammaga xabar yuborish', callback_data: 'a:bc' }],
+  [{ text: '🛠 Admin panel (sayt)', url: SITE + '/admin.html' }]
+] };
+const broadcast = new Map(); // admin chat -> 'wait' | { text }
+async function adminCallback(q) {
+  const chat_id = q.message.chat.id;
+  if (!q.data.startsWith('a:')) return false;
+  if (!isAdmin(q.from.id)) return true;
+  const act = q.data.slice(2);
+  if (act === 'stats') {
+    const us = await listTgUsers(), reg = us.filter(u => u.status === 'registered'), day = Date.now() - 864e5;
+    const games = {}; reg.forEach(u => games[u.game] = (games[u.game] || 0) + 1);
+    return tg('sendMessage', { chat_id, parse_mode: 'HTML', reply_markup: adminKb, text: `📊 <b>Statistika</b>\n\n👥 Botga kirganlar: <b>${us.length}</b>\n📝 Roʻyxatdan oʻtganlar: <b>${reg.length}</b>\n🆕 Oxirgi 24 soatda: <b>${us.filter(u => Date.parse(u.createdAt) > day).length}</b>\n\n🎮 Oʻyinlar:\n${Object.entries(games).sort((a, b) => b[1] - a[1]).map(([g, n]) => `• ${esc(g)}: ${n}`).join('\n') || '·'}` });
+  }
+  if (act === 'last') {
+    const reg = (await listTgUsers()).filter(u => u.status === 'registered').sort((a, b) => Date.parse(b.registeredAt || 0) - Date.parse(a.registeredAt || 0)).slice(0, 10);
+    return tg('sendMessage', { chat_id, parse_mode: 'HTML', reply_markup: adminKb, text: '📋 <b>Soʻnggi roʻyxatdan oʻtganlar</b>\n\n' + (reg.map((u, i) => `${i + 1}. <b>${esc(u.fullName)}</b>${u.username ? ' @' + esc(u.username) : ''}\n    📱 ${esc(u.phone)} · 📍 ${esc(u.region)} · 🎮 ${esc(u.game)}`).join('\n') || 'Hali hech kim yoʻq.') });
+  }
+  if (act === 'bc') { broadcast.set(chat_id, 'wait'); return tg('sendMessage', { chat_id, text: '📢 Hammaga yuboriladigan xabarni yozing (yoki /bekor):' }); }
+  if (act === 'bcyes') {
+    const st = broadcast.get(chat_id); broadcast.delete(chat_id); if (!st || !st.text) return true;
+    const us = await listTgUsers(); let ok = 0;
+    await tg('editMessageReplyMarkup', { chat_id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } });
+    for (const u of us) { if (await tg('sendMessage', { chat_id: u.tgId, text: st.text, reply_markup: { inline_keyboard: [[app('🎮 UZESPORT')]] } })) ok++; await new Promise(r => setTimeout(r, 50)); }
+    return tg('sendMessage', { chat_id, text: `✅ Yuborildi: ${ok} / ${us.length}`, reply_markup: adminKb });
+  }
+  if (act === 'bcno') { broadcast.delete(chat_id); return tg('sendMessage', { chat_id, text: 'Bekor qilindi.', reply_markup: adminKb }); }
+  return true;
+}
+async function adminMessage(m) {
+  const chat_id = m.chat.id; if (!isAdmin(m.from.id) || broadcast.get(chat_id) !== 'wait' || !m.text) return false;
+  if (m.text === '/bekor') { broadcast.delete(chat_id); await tg('sendMessage', { chat_id, text: 'Bekor qilindi.', reply_markup: adminKb }); return true; }
+  broadcast.set(chat_id, { text: m.text });
+  await tg('sendMessage', { chat_id, text: '👀 Koʻrib chiqing:\n\n' + m.text, reply_markup: { inline_keyboard: [[{ text: '✅ Yuborish', callback_data: 'a:bcyes' }, { text: '❌ Bekor', callback_data: 'a:bcno' }]] } });
+  return true;
+}
+
 /* ---------- registration: name -> region -> phone -> game ---------- */
 const REGIONS = ['Toshkent shahri', 'Toshkent viloyati', 'Andijon', 'Buxoro', 'Fargʻona', 'Jizzax', 'Xorazm', 'Namangan', 'Navoiy', 'Qashqadaryo', 'Qoraqalpogʻiston', 'Samarqand', 'Sirdaryo', 'Surxondaryo'];
 const GAMES = ['PUBG Mobile', 'Call of Duty Mobile', 'Mobile Legends', 'Free Fire', 'CS2', 'Dota 2'];
@@ -91,6 +144,7 @@ async function regCallback(q) {
     st.data.game = GAMES[+i]; reg.delete(chat_id);
     await tg('editMessageText', { chat_id, message_id: q.message.message_id, text: '🎮 Oʻyin: ' + st.data.game });
     await saveTgUser(String(q.from.id), { ...st.data, tgId: q.from.id, username: q.from.username || '', status: 'registered', registeredAt: new Date(), lastSeen: new Date() });
+    notifyAdmins(`🆕 <b>Yangi roʻyxat</b>\n\n👤 ${esc(st.data.fullName)}${q.from.username ? ' (@' + esc(q.from.username) + ')' : ''}\n📱 ${esc(st.data.phone)}\n📍 ${esc(st.data.region)}\n🎮 ${esc(st.data.game)}`);
     await tg('sendMessage', { chat_id, parse_mode: 'HTML', text: `🎉 <b>Tabriklaymiz, roʻyxatdan oʻtdingiz!</b>\n\n👤 ${esc(st.data.fullName)}\n📍 ${esc(st.data.region)}\n📱 ${esc(st.data.phone)}\n🎮 ${esc(st.data.game)}\n\nEndi turnirlarga qoʻshiling 👇`, reply_markup: { inline_keyboard: [[app('🏆 Turnirlar', '#tournaments')], [app('🎮 UZESPORT ilovasini ochish')]] } });
     return true;
   }
@@ -148,6 +202,7 @@ async function handle(u) {
   if (u.callback_query) {
     const q = u.callback_query;
     await tg('answerCallbackQuery', { callback_query_id: q.id });
+    if (await adminCallback(q)) return;
     if (await regCallback(q)) return;
     if (q.data === 'reg') return startReg(q.message.chat.id, q.from);
     if (q.data === 'me') return showProfile(q.message.chat.id, q.from);
@@ -158,6 +213,7 @@ async function handle(u) {
   const cmd = (m.text || '').split(/[\s@]/)[0].toLowerCase();
   const chat_id = m.chat.id;
   if (m.chat.type !== 'private') return;
+  if (await adminMessage(m)) return;
   if (cmd.startsWith('/')) reg.delete(chat_id); else if (await regStep(m)) return;
   let me = null; try { me = await touch(m.from); } catch (e) { console.error(e.message); }
   if (cmd === '/start') {
@@ -165,6 +221,7 @@ async function handle(u) {
     if (!me || me.status !== 'registered') return tg('sendMessage', { chat_id, text: '👇 Turnirlarda qatnashish uchun 1 daqiqada roʻyxatdan oʻting:', reply_markup: { inline_keyboard: [[{ text: '📝 Roʻyxatdan oʻtish', callback_data: 'reg' }]] } });
     return;
   }
+  if (cmd === '/admin') return isAdmin(m.from.id) ? tg('sendMessage', { chat_id, parse_mode: 'HTML', text: '🛠 <b>Admin menyu</b>\n\nYangi roʻyxatlar haqida sizga avtomatik xabar keladi.', reply_markup: adminKb }) : tg('sendMessage', { chat_id, text: 'Bu buyruq faqat adminlar uchun.' });
   if (cmd === '/royxat' || cmd === '/register') return startReg(chat_id, m.from);
   if (cmd === '/profil') return showProfile(chat_id, m.from);
   if (cmd === '/turnirlar') return tg('sendMessage', { chat_id, text: '🏆 Ochiq turnirlar roʻyxati ilovada:', reply_markup: { inline_keyboard: [[app('🏆 Turnirlarni koʻrish', '#tournaments')]] } });
@@ -188,6 +245,8 @@ async function setup() {
     { command: 'bron', description: 'Klubda joy bron qilish' },
     { command: 'yordam', description: 'Yordam' }
   ] });
+  for (const id of ADMINS) await tg('setMyCommands', { scope: { type: 'chat', chat_id: id }, commands: [
+    { command: 'admin', description: '🛠 Admin menyu' }, { command: 'start', description: 'Bosh menyu' }, { command: 'royxat', description: 'Roʻyxatdan oʻtish' }, { command: 'profil', description: 'Maʼlumotlarim' } ] });
   await tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'UZESPORT', web_app: { url: SITE } } });
   await tg('setMyDescription', { description: 'UZESPORT: Oʻzbekiston mobil esport platformasi. Turnirlar, jamoalar, reyting va klub bronlari. /start ni bosing!' });
   await tg('setMyShortDescription', { short_description: 'Oʻzbekiston mobil esport platformasi 🇺🇿🏆' });
