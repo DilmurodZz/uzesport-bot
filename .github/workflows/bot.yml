@@ -22,3 +22,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           SITE_URL: https://uzesport.web.app
           RUN_MINUTES: 340
+          FB_PROJECT: uzesport
+          FB_API_KEY: ${{ secrets.FB_API_KEY }}
+          FB_BOT_EMAIL: ${{ secrets.FB_BOT_EMAIL }}
+          FB_BOT_PASS: ${{ secrets.FB_BOT_PASS }}
